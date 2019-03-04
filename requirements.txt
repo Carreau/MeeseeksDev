@@ -1,4 +1,4 @@
-tornado==5.1.1
+tornado==6.0.1
 requests==2.20.1
 pyjwt==1.6.4
 gitpython==2.1.11
