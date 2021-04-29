@@ -1,0 +1,17 @@
+version: 2
+updates:
+- package-ecosystem: pip
+  directory: "/"
+  schedule:
+    interval: daily
+    time: "13:00"
+  open-pull-requests-limit: 10
+  ignore:
+  - dependency-name: gitpython
+    versions:
+    - 3.1.12
+    - 3.1.13
+    - 3.1.14
+  - dependency-name: pyjwt
+    versions:
+    - 2.0.1
