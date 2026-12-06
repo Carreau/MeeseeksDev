@@ -4,6 +4,7 @@ import inspect
 import json
 import re
 import time
+import traceback
 from asyncio import Future
 from concurrent.futures import ThreadPoolExecutor as Pool
 
@@ -29,6 +30,34 @@ red = "\033[0;31m"
 normal = "\033[0m"
 
 pool = Pool(6)
+
+# Commands run on this single worker thread, not in the webhook request: GitHub
+# gives up on a delivery after 10 seconds and Heroku after 30, while a backport
+# can take longer, and every other webhook used to wait behind it.
+#
+# One worker, not more: commands clone repositories into the working
+# directory, reuse those clones between runs and `os.chdir` into them (which
+# changes the directory of every thread), so two of them must never run at the
+# same time. They used to be serialised by running on the event loop; this
+# keeps them serialised, in arrival order.
+command_executor = Pool(max_workers=1, thread_name_prefix="command")
+
+
+def _run_logged(description, fn, *args):
+    """Run `fn(*args)` on the command worker, logging its duration and errors.
+
+    An exception in a command used to reach Tornado, which logged it; on the
+    worker it would be silently stored on a Future nobody reads.
+    """
+    started = time.monotonic()
+    print(f"    :: starting {description}")
+    try:
+        fn(*args)
+    except Exception:
+        print(red + f"    :: {description} failed" + normal)
+        traceback.print_exc()
+    finally:
+        print(f"    :: finished {description} in {time.monotonic() - started:.1f}s")
 
 
 class Config:
@@ -298,7 +327,7 @@ class WebHookHandler(MainHandler):
                     return self.finish("Not responding to another bot")
                 body = payload["comment"]["body"]
                 if self.mention_bot_re.findall(body) or ("!msbox" in body):
-                    self.dispatch_on_mention(body, payload, user)
+                    self.dispatch_in_background(body, payload, user)
                 else:
                     pass
                     # import textwrap
@@ -363,7 +392,7 @@ class WebHookHandler(MainHandler):
                                 line = description_line.strip()
                                 if line.startswith("on-merge:"):
                                     todo = line[len("on-merge:") :].strip()
-                                    self.dispatch_on_mention(
+                                    self.dispatch_in_background(
                                         "@meeseeksdev " + todo,
                                         payload,
                                         merged_by["login"],
@@ -403,6 +432,15 @@ class WebHookHandler(MainHandler):
     #     Or:
     #       - If pull-request, the requester is the author.
     #     """
+
+    def dispatch_in_background(self, body: str, payload: dict, user: str) -> None:
+        """Queue `dispatch_on_mention` on the command worker and return at once."""
+        repo = payload.get("repository", {}).get("full_name", "<unknown repo>")
+        description = f"commands from {user} on {repo}"
+        print(f"    :: queued {description}")
+        command_executor.submit(
+            _run_logged, description, self.dispatch_on_mention, body, payload, user
+        )
 
     def dispatch_on_mention(self, body: str, payload: dict, user: str) -> None:
         """
@@ -658,6 +696,14 @@ class MeeseeksBox:
     def shutdown(self):
         print("in shutdown")
         self.server.stop()
+
+        # Drop commands that have not started; a running one is left to finish
+        # if it can before the dyno is killed. GitHub does not redeliver
+        # webhooks on its own, so dropped commands have to be asked again.
+        dropped = command_executor._work_queue.qsize()
+        if dropped:
+            print(red, f"dropping {dropped} queued command(s)", normal)
+        command_executor.shutdown(wait=False, cancel_futures=True)
 
         io_loop = IOLoop.instance()
 
