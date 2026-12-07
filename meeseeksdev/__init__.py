@@ -114,6 +114,17 @@ def load_config_from_env():
     elif "TESTING" not in os.environ:
         raise ValueError("Missing B64KEY environment variable")
     config["botname"] = botname
+    # Comma separated other names the bot answers to (e.g. while renaming).
+    config["bot_aliases"] = [
+        a.strip().lstrip("@") for a in os.environ.get("GITHUB_BOT_ALIASES", "").split(",")
+    ]
+    config["bot_aliases"] = [a for a in config["bot_aliases"] if a]
+    # Comma separated per-repository config files to look for, first found wins.
+    config["repo_config_files"] = [
+        f.strip()
+        for f in os.environ.get("REPO_CONFIG_FILES", ".meeseeksdev.yml").split(",")
+        if f.strip()
+    ]
     config["at_botname"] = at_botname
     config["integration_id"] = integration_id
     config["webhook_secret"] = os.environ.get("WEBHOOK_SECRET")

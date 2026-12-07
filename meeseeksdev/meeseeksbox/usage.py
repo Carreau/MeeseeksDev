@@ -8,7 +8,7 @@ restarts lose (almost) nothing. Each comment holds the counts since the
 previous one: totals are the sum over all comments.
 
 No user names are recorded, only counts per (command, repository, source,
-how it was allowed).
+how it was allowed, how the bot was called: "@meeseeksdev", "!msbox"...).
 """
 
 import json
@@ -55,15 +55,23 @@ class UsageRecorder:
         self._counts: Counter = Counter()
         self._since = _now()
 
-    def record(self, *, command: str, repo: str, source: str, allowed_by: str) -> None:
-        key = (command, repo, source, allowed_by)
+    def record(
+        self, *, command: str, repo: str, source: str, allowed_by: str, via: str = ""
+    ) -> None:
+        key = (command, repo, source, allowed_by, via)
         with self._lock:
             self._counts[key] += 1
         # One greppable line per command, for live checks in the logs.
         print(
             "usage:",
             json.dumps(
-                {"command": command, "repo": repo, "source": source, "allowed_by": allowed_by}
+                {
+                    "command": command,
+                    "repo": repo,
+                    "source": source,
+                    "allowed_by": allowed_by,
+                    "via": via,
+                }
             ),
         )
 
@@ -86,18 +94,19 @@ def format_report(since: str, until: str, counts: Counter, reason: str) -> str:
     lines = [
         f"Usage from {since} to {until} ({reason}).",
         "",
-        "| command | repository | source | allowed by | count |",
-        "| --- | --- | --- | --- | ---: |",
+        "| command | repository | source | allowed by | called as | count |",
+        "| --- | --- | --- | --- | --- | ---: |",
     ]
-    for (command, repo, source, allowed_by), n in rows:
-        lines.append(f"| `{command}` | {repo} | {source} | {allowed_by} | {n} |")
+    for (command, repo, source, allowed_by, via), n in rows:
+        called_as = f"`{via}`" if via else "-"
+        lines.append(f"| `{command}` | {repo} | {source} | {allowed_by} | {called_as} | {n} |")
     data = {
         "since": since,
         "until": until,
         "reason": reason,
         "counts": [
-            {"command": c, "repo": r, "source": s, "allowed_by": a, "count": n}
-            for (c, r, s, a), n in rows
+            {"command": c, "repo": r, "source": s, "allowed_by": a, "via": v, "count": n}
+            for (c, r, s, a, v), n in rows
         ],
     }
     lines += [
