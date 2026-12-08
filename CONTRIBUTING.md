@@ -85,6 +85,8 @@ Optionally:
 ```
 SUPERUSERS="<comma separated github usernames>"
 USAGE_REPORT_ISSUE="<org/repo#number of an issue to post usage counts to>"
+GITHUB_BOT_ALIASES="<comma separated other names the bot answers to>"
+REPO_CONFIG_FILES="<comma separated per-repository config files, default .meeseeksdev.yml>"
 ```
 
 Superusers are treated as administrators on every repository the bot is
@@ -100,7 +102,14 @@ are used, on which repository, and how they were allowed (GitHub permission,
 superuser, PR author, `.meeseeksdev.yml`, or refused), and posts the counts as
 a comment on that issue every 6 hours and when the dyno stops. No user names
 are recorded. The app must be installed on that repository. Each command is
-also logged as a `usage: {...}` line.
+also logged as a `usage: {...}` line, including how the bot was called
+(`@name`, `!msbox`, `bot>`).
+
+`GITHUB_BOT_ALIASES` and `REPO_CONFIG_FILES` are for renaming the bot without
+breaking existing users: the bot answers to `GITHUB_BOT_NAME` and every alias,
+and reads the first per-repository config file it finds, in the order given.
+Avoid names that are existing GitHub user names: mentioning them notifies
+that user.
 
 ### Code Styling
 

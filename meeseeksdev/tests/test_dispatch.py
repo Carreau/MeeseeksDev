@@ -31,7 +31,8 @@ class FakeGitHub:
 
     def __init__(self):
         self.permissions: dict = {}  # user -> "none" | "read" | "write" | "admin"
-        self.repo_config: dict | None = None  # content of .meeseeksdev.yml, as a dict
+        self.repo_config: dict | None = None  # content of the repo config file, as a dict
+        self.repo_config_name = ".meeseeksdev.yml"
         self.prs: dict = {}
         self.labels: dict = {}
         self.calls: list = []
@@ -47,8 +48,8 @@ class FakeGitHub:
             user = url.split("/collaborators/")[1].split("/")[0]
             perm = self.permissions.get(user, "none")
             return httpx.Response(200, json={"permission": perm}, request=request)
-        if url.endswith("/contents/.meeseeksdev.yml"):
-            if self.repo_config is None:
+        if "/contents/" in url:
+            if self.repo_config is None or not url.endswith("/" + self.repo_config_name):
                 return httpx.Response(404, json={}, request=request)
             import yaml
 
@@ -324,7 +325,10 @@ def counted():
 
 def allowed_by(_counted=None):
     """(command, source, allowed_by) -> count, recorded since the last call."""
-    return {(k[0], k[2], k[3]): n for k, n in usage.recorder.take()[2].items()}
+    counts: dict = {}
+    for k, n in usage.recorder.take()[2].items():
+        counts[(k[0], k[2], k[3])] = counts.get((k[0], k[2], k[3]), 0) + n
+    return counts
 
 
 async def test_usage_permission_and_denied(http_server_client, github, counted):
@@ -373,3 +377,67 @@ async def test_usage_on_merge(http_server_client, github, counted):
     github.labels[label_url] = {"description": "on-merge: push to 1.x"}
     await deliver(http_server_client, payload, event="pull_request")
     assert allowed_by(counted) == {("push", "on-merge", "permission"): 1}
+
+
+# Several names (renaming the bot), config file names, how the bot was called.
+
+
+async def test_aliases_both_names_work(http_server_client, config, recorder, counted):
+    config.bot_aliases = ["lumberbot"]
+    await deliver(http_server_client, comment_payload("@lumberbot hello new"))
+    await deliver(http_server_client, comment_payload("@meeseeksdev hello old"))
+    assert recorder.calls == [("everyone", "new", {}), ("everyone", "old", {})]
+    assert allowed_by() == {("hello", "comment", "permission"): 2}
+
+
+async def test_usage_records_how_the_bot_was_called(http_server_client, config, counted):
+    config.bot_aliases = ["lumberbot"]
+    body = "@lumberbot hello\n@MeeseeksDev hello\n!msbox hello\nmeeseeksdev[bot] hello"
+    await deliver(http_server_client, comment_payload(body))
+    vias = {k[4]: n for k, n in usage.recorder.take()[2].items()}
+    assert vias == {"@lumberbot": 1, "@meeseeksdev": 1, "!msbox": 1, "meeseeksdev": 1}
+
+
+async def test_alias_bot_comments_are_ignored(http_server_client, config, recorder):
+    config.bot_aliases = ["lumberbot"]
+    await deliver(http_server_client, comment_payload("@lumberbot hello", user="lumberbot[bot]"))
+    assert recorder.calls == []
+
+
+async def test_on_merge_works_whatever_the_bot_name(
+    http_server_client, github, config, recorder, counted
+):
+    # Used to build "@meeseeksdev <command>" and parse it with the configured
+    # name: any other name silently dropped on-merge commands.
+    config.botname = "lumberbot"
+    github.permissions["maintainer"] = "write"
+    github.prs[PR_URL] = pr("contributor")
+    label_url, payload = merged_payload()
+    github.labels[label_url] = {"description": "on-merge: push to 1.x"}
+    await deliver(http_server_client, payload, event="pull_request")
+    assert recorder.calls == [("write", "to 1.x", {})]
+    vias = {k[4] for k in usage.recorder.take()[2]}
+    assert vias == {""}
+
+
+async def test_repo_config_files_first_found_wins(http_server_client, github, config, recorder):
+    config.repo_config_files = [".lumberbot.yml", ".meeseeksdev.yml"]
+    github.repo_config = {"special": {"everyone": {"can": ["danger"]}}}
+    # Only the old name exists: found after the new one 404s.
+    await deliver(http_server_client, comment_payload("@meeseeksdev danger"))
+    assert recorder.calls == [("admin", None, {})]
+    asked = [url.rsplit("/", 1)[-1] for _, url in github.calls if "/contents/" in url]
+    assert asked == [".lumberbot.yml", ".meeseeksdev.yml"]
+    # The new name exists: the old one is not asked for.
+    github.calls.clear()
+    github.repo_config_name = ".lumberbot.yml"
+    await deliver(http_server_client, comment_payload("@meeseeksdev danger"))
+    asked = [url.rsplit("/", 1)[-1] for _, url in github.calls if "/contents/" in url]
+    assert asked == [".lumberbot.yml"]
+
+
+async def test_default_config_file_is_unchanged(http_server_client, github, config):
+    assert config.repo_config_files == [".meeseeksdev.yml"]
+    await deliver(http_server_client, comment_payload("@meeseeksdev hello"))
+    asked = [url.rsplit("/", 1)[-1] for _, url in github.calls if "/contents/" in url]
+    assert asked == [".meeseeksdev.yml"]

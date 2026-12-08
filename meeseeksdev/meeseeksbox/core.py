@@ -36,6 +36,10 @@ class Config:
     key = None
     botname = None
     at_botname = None
+    # Other names the bot answers to, e.g. while it is being renamed.
+    bot_aliases: list = []
+    # Per-repository configuration files, first one found wins.
+    repo_config_files: list = [".meeseeksdev.yml"]
     integration_id: int | None = None
     webhook_secret = None
     personal_account_name = None
@@ -91,9 +95,31 @@ def _strip_extras(c):
     return c
 
 
-def process_mentioning_comment(body: str, bot_re: re.Pattern) -> list:
+def bot_name_re(names: list) -> re.Pattern:
+    """Regex matching a mention of any of the bot's names.
+
+    Longest names first, so that a name that is a prefix of another does not
+    win the alternation.
     """
-    Given a comment body and a bot name parse this into a tuple of (command, arguments)
+    names = sorted({n.strip().lstrip("@") for n in names if n.strip()}, key=len, reverse=True)
+    alternatives = "|".join(re.escape(n) for n in names)
+    return re.compile("@?(?:" + alternatives + r")(?:\[bot\])?", re.IGNORECASE)
+
+
+def _split_command(text: str) -> list:
+    command_args = _strip_extras(text).split(" ", 1)
+    return command_args if len(command_args) > 1 else [command_args[0], None]
+
+
+def _via(match: str) -> str:
+    """How the bot was called, normalised: "@name", "name", "!msbox" or "bot>"."""
+    return match.lower().removesuffix("[bot]")
+
+
+def parse_mentions(body: str, bot_re: re.Pattern) -> list:
+    """
+    Given a comment body and a bot name regex, return [via, command, arguments]
+    for each line addressed to the bot; `via` says how it was addressed.
     """
     lines = body.splitlines()
     lines = [
@@ -103,18 +129,35 @@ def process_mentioning_comment(body: str, bot_re: re.Pattern) -> list:
         or l.startswith("!msbox")
         or l.startswith("bot>")
     ]
-    nl = []
+    parsed = []
     for l in lines:
         if l.startswith("!msbox"):
-            nl.append(l.split("!msbox")[-1].strip())
+            parsed.append(["!msbox", *_split_command(l.split("!msbox")[-1].strip())])
         elif l.startswith("bot>"):
-            nl.append(l.split("bot>")[-1].strip())
+            parsed.append(["bot>", *_split_command(l.split("bot>")[-1].strip())])
         else:
-            nl.append(bot_re.split(l)[-1].strip())
+            mentions = bot_re.findall(l)
+            parsed.append([_via(mentions[-1]), *_split_command(bot_re.split(l)[-1].strip())])
+    return parsed
 
-    command_args = [_strip_extras(l).split(" ", 1) for l in nl]
-    command_args = [c if len(c) > 1 else [c[0], None] for c in command_args]
-    return command_args
+
+def process_mentioning_comment(body: str, bot_re: re.Pattern) -> list:
+    """
+    Given a comment body and a bot name parse this into a tuple of (command, arguments)
+    """
+    return [[command, arguments] for _, command, arguments in parse_mentions(body, bot_re)]
+
+
+def parse_on_merge(todo: str, bot_re: re.Pattern) -> list:
+    """Parse the text after "on-merge:" in a label or milestone description.
+
+    It is normally just a command ("backport to 1.x"), but may also mention
+    the bot ("@meeseeksdev backport to 1.x"): keep what follows the last
+    mention, as when the line was parsed like a comment.
+    """
+    if bot_re.search(todo):
+        todo = bot_re.split(todo)[-1]
+    return [["", *_split_command(todo.strip())]]
 
 
 class WebHookHandler(MainHandler):
@@ -237,11 +280,13 @@ class WebHookHandler(MainHandler):
 
     @property
     def mention_bot_re(self):
-        botname = self.config.botname
-        return re.compile("@?" + re.escape(botname) + r"(?:\[bot\])?", re.IGNORECASE)
+        return bot_name_re([self.config.botname, *self.config.bot_aliases])
+
+    def is_self(self, user: str) -> bool:
+        names = [self.config.botname, *self.config.bot_aliases]
+        return user.lower() in {n.lower() + "[bot]" for n in names}
 
     def dispatch_action(self, type_: str, payload: dict) -> Future:
-        botname = self.config.botname
         repo = payload.get("repository", {}).get("full_name", red + "<unknown repo>" + normal)
         # new issue/PR opened
         if type_ == "opened":
@@ -252,7 +297,7 @@ class WebHookHandler(MainHandler):
                 return self.finish("Not really good, request has no issue")
             if issue:
                 user = payload["issue"]["user"]["login"]
-                if user == self.config.botname.lower() + "[bot]":
+                if self.is_self(user):
                     return self.finish("Not responding to self")
             # todo dispatch on on-open
 
@@ -287,7 +332,7 @@ class WebHookHandler(MainHandler):
                 print(list(payload.keys()))
             if comment:
                 user = payload["comment"]["user"]["login"]
-                if user == botname.lower() + "[bot]":
+                if self.is_self(user):
                     print(
                         green
                         + f"(https://github.com/{repo}/{what}/{number}) Not responding to self"
@@ -366,8 +411,8 @@ class WebHookHandler(MainHandler):
                                 line = description_line.strip()
                                 if line.startswith("on-merge:"):
                                     todo = line[len("on-merge:") :].strip()
-                                    self.dispatch_on_mention(
-                                        "@meeseeksdev " + todo,
+                                    self.dispatch_commands(
+                                        parse_on_merge(todo, self.mention_bot_re),
                                         payload,
                                         merged_by["login"],
                                         source=usage.ON_MERGE,
@@ -411,7 +456,15 @@ class WebHookHandler(MainHandler):
     def dispatch_on_mention(
         self, body: str, payload: dict, user: str, source: str = usage.COMMENT
     ) -> None:
+        """Run the commands addressed to the bot in a comment `body`."""
+        self.dispatch_commands(parse_mentions(body, self.mention_bot_re), payload, user, source)
+
+    def dispatch_commands(
+        self, commands: list, payload: dict, user: str, source: str = usage.COMMENT
+    ) -> None:
         """
+        Run `commands`, a list of [via, command, arguments], for `user`.
+
         Core of the logic that let people require actions from the bot.
 
         Logic is relatively strait forward at the base,
@@ -470,8 +523,7 @@ class WebHookHandler(MainHandler):
             print(user, "is legitimate author of this PR, letting commands go through")
 
         permission_level = session._get_permission(org, repo, user)
-        command_args = process_mentioning_comment(body, self.mention_bot_re)
-        for command, arguments in command_args:
+        for via, command, arguments in commands:
             print("    :: treating", command, arguments)
             add_event(
                 "dispatch",
@@ -494,28 +546,33 @@ class WebHookHandler(MainHandler):
                 """
                 callback to test whether the current user has custom permission set on said repository.
                 """
-                try:
-                    path = ".meeseeksdev.yml"
-                    resp = session.ghrequest(
-                        "GET",
-                        f"https://api.github.com/repos/{org}/{repo}/contents/{path}",
-                        raise_for_status=False,
-                    )
-                except Exception:
-                    print(red + "An error occurred getting repository config file." + normal)
-                    import traceback
-
-                    traceback.print_exc()
-                    return False, {}
                 conf = {}
-                if resp.status_code == 404:
-                    print(yellow + "config file not found" + normal)
-                elif resp.status_code != 200:
-                    print(red + f"unknown status code {resp.status_code}" + normal)
-                    resp.raise_for_status()
-                else:
-                    conf = yaml.safe_load(base64.decodebytes(resp.json()["content"].encode()))
-                    print(green + f"should test if {user} can {command} on {repo}/{org}" + normal)
+                for path in self.config.repo_config_files:
+                    try:
+                        resp = session.ghrequest(
+                            "GET",
+                            f"https://api.github.com/repos/{org}/{repo}/contents/{path}",
+                            raise_for_status=False,
+                        )
+                    except Exception:
+                        print(red + "An error occurred getting repository config file." + normal)
+                        import traceback
+
+                        traceback.print_exc()
+                        return False, {}
+                    if resp.status_code == 404:
+                        print(yellow + f"config file {path} not found" + normal)
+                    elif resp.status_code != 200:
+                        print(red + f"unknown status code {resp.status_code}" + normal)
+                        resp.raise_for_status()
+                    else:
+                        conf = yaml.safe_load(base64.decodebytes(resp.json()["content"].encode()))
+                        print(
+                            green
+                            + f"should test if {user} can {command} on {repo}/{org} ({path})"
+                            + normal
+                        )
+                        break
                     # print(green + json.dumps(conf, indent=2) + normal)
 
                 if user in conf.get("usr_denylist", []):
@@ -596,6 +653,7 @@ class WebHookHandler(MainHandler):
                     repo=f"{org}/{repo}",
                     source=source,
                     allowed_by=allowed_by,
+                    via=via,
                 )
 
                 if (has_scope) or (
@@ -667,6 +725,7 @@ class WebHookHandler(MainHandler):
                     repo=f"{org}/{repo}",
                     source=source,
                     allowed_by=usage.UNKNOWN_COMMAND,
+                    via=via,
                 )
 
 

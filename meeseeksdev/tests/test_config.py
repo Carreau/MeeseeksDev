@@ -18,6 +18,8 @@ ENV_VARS = [
     "PERSONAL_ACCOUNT_TOKEN",
     "SUPERUSERS",
     "USAGE_REPORT_ISSUE",
+    "GITHUB_BOT_ALIASES",
+    "REPO_CONFIG_FILES",
 ]
 
 
@@ -49,6 +51,8 @@ def test_minimal(env):
     assert config.forward_staging_url == ""
     assert config.superusers == []
     assert config.usage_report_issue == ""
+    assert config.bot_aliases == []
+    assert config.repo_config_files == [".meeseeksdev.yml"]
     assert config.key is None
 
 
@@ -108,3 +112,13 @@ def test_forward_staging_url(env):
 def test_usage_report_issue(env):
     env.setenv("USAGE_REPORT_ISSUE", "MeeseeksBox/logs#1")
     assert load_config_from_env().usage_report_issue == "MeeseeksBox/logs#1"
+
+
+def test_bot_aliases(env):
+    env.setenv("GITHUB_BOT_ALIASES", " @lumberbot, other ,,")
+    assert load_config_from_env().bot_aliases == ["lumberbot", "other"]
+
+
+def test_repo_config_files(env):
+    env.setenv("REPO_CONFIG_FILES", ".lumberbot.yml, .meeseeksdev.yml")
+    assert load_config_from_env().repo_config_files == [".lumberbot.yml", ".meeseeksdev.yml"]

@@ -34,8 +34,8 @@ def test_record_and_take(capsys):
     record(recorder)
     record(recorder, command="backport", source="on-merge")
     since, until, counts = recorder.take()
-    assert counts[("tag", "org/repo", "comment", "permission")] == 2
-    assert counts[("backport", "org/repo", "on-merge", "permission")] == 1
+    assert counts[("tag", "org/repo", "comment", "permission", "")] == 2
+    assert counts[("backport", "org/repo", "on-merge", "permission", "")] == 1
     assert since <= until
     # A new period starts empty.
     assert recorder.take()[2] == {}
@@ -53,7 +53,7 @@ def test_give_back_keeps_counts_and_earliest_start():
     recorder.give_back(since, counts)
     new_since, _, merged = recorder.take()
     assert new_since == since
-    assert merged[("tag", "org/repo", "comment", "permission")] == 2
+    assert merged[("tag", "org/repo", "comment", "permission", "")] == 2
 
 
 def test_format_report_has_table_and_data():
@@ -63,8 +63,8 @@ def test_format_report_has_table_and_data():
     record(recorder, command="backport")
     since, until, counts = recorder.take()
     body = format_report(since, until, counts, "shutdown")
-    assert "| `backport` | org/repo | comment | permission | 2 |" in body
-    assert "| `tag` | org/repo | comment | yaml-everyone | 1 |" in body
+    assert "| `backport` | org/repo | comment | permission | - | 2 |" in body
+    assert "| `tag` | org/repo | comment | yaml-everyone | - | 1 |" in body
     # Most used first.
     assert body.index("`backport`") < body.index("`tag`")
     m = re.search(r"```json\n(.*)\n```", body, re.S)
@@ -124,7 +124,7 @@ def test_failed_report_keeps_counts(auth, target, capsys):
     recorder = UsageRecorder()
     record(recorder)
     assert not report(recorder, auth, target, "shutdown")
-    assert recorder.take()[2][("tag", "org/repo", "comment", "permission")] == 1
+    assert recorder.take()[2][("tag", "org/repo", "comment", "permission", "")] == 1
     assert "usage: c" in capsys.readouterr().out  # "could not report" / "cannot parse"
 
 
