@@ -15,6 +15,7 @@ import yaml
 from tornado.ioloop import IOLoop
 from yieldbreaker import YieldBreaker
 
+from . import usage
 from .scopes import Permission
 from .utils import (
     ACCEPT_HEADER_SYMMETRA,
@@ -72,6 +73,8 @@ class Config:
     # their GitHub permissions there. Empty by default, never None, so that
     # validate() does not treat "no superusers" as missing configuration.
     superusers: list = []
+    # Issue to post usage counts to, e.g. "MeeseeksBox/logs#1"; empty: off.
+    usage_report_issue = ""
 
     def __init__(self, **kwargs):
         self.__dict__.update(kwargs)
@@ -297,6 +300,9 @@ class WebHookHandler(MainHandler):
             installation = payload.get("installation", None)
             issue = payload.get("issue", {})
             no_issue_number = red + "<no issue number>" + normal
+            # commit_comment / discussion_comment events have neither: keep the
+            # log lines below from failing with an UnboundLocalError (500).
+            what = "issues"
             if not issue:
                 pull_request = payload.get("pull_request", {})
                 if pull_request:
@@ -396,6 +402,7 @@ class WebHookHandler(MainHandler):
                                         "@meeseeksdev " + todo,
                                         payload,
                                         merged_by["login"],
+                                        source=usage.ON_MERGE,
                                     )
                                     did_backport = True
                             if not did_backport:
@@ -433,16 +440,20 @@ class WebHookHandler(MainHandler):
     #       - If pull-request, the requester is the author.
     #     """
 
-    def dispatch_in_background(self, body: str, payload: dict, user: str) -> None:
+    def dispatch_in_background(
+        self, body: str, payload: dict, user: str, source: str = usage.COMMENT
+    ) -> None:
         """Queue `dispatch_on_mention` on the command worker and return at once."""
         repo = payload.get("repository", {}).get("full_name", "<unknown repo>")
         description = f"commands from {user} on {repo}"
         print(f"    :: queued {description}")
         command_executor.submit(
-            _run_logged, description, self.dispatch_on_mention, body, payload, user
+            _run_logged, description, self.dispatch_on_mention, body, payload, user, source
         )
 
-    def dispatch_on_mention(self, body: str, payload: dict, user: str) -> None:
+    def dispatch_on_mention(
+        self, body: str, payload: dict, user: str, source: str = usage.COMMENT
+    ) -> None:
         """
         Core of the logic that let people require actions from the bot.
 
@@ -519,6 +530,9 @@ class WebHookHandler(MainHandler):
             handler = self.actions.get(command.lower(), None)
             command = command.lower()
 
+            # Which part of .meeseeksdev.yml allowed the command, if any.
+            yaml_grant: dict = {}
+
             def user_can(user, command, repo, org, session):
                 """
                 callback to test whether the current user has custom permission set on said repository.
@@ -558,6 +572,7 @@ class WebHookHandler(MainHandler):
 
                 if command in custom_allowed_commands:
                     print(yellow + f"would allow {user} to {command}")
+                    yaml_grant["by"] = usage.YAML_USER
                     if "config" in user_section:
                         user_section_config = user_section.get("config", {})
                         if isinstance(user_section_config, list):
@@ -575,6 +590,7 @@ class WebHookHandler(MainHandler):
                 print("with everyone taken into account", everyone_allowed_commands)
                 if command in everyone_allowed_commands:
                     print(yellow + f"would allow {user} (via everyone) to do {command}")
+                    yaml_grant["by"] = usage.YAML_EVERYONE
                     if "config" in everyone_section:
                         everyone_section_config = everyone_section.get("config", {})
                         if isinstance(everyone_section_config, list):
@@ -606,6 +622,24 @@ class WebHookHandler(MainHandler):
                 has_scope = permission_level.value >= handler.scope.value
                 if has_scope:
                     local_config = {}
+
+                if has_scope:
+                    if user.lower() in self.auth.superusers:
+                        allowed_by = usage.SUPERUSER
+                    else:
+                        allowed_by = usage.PERMISSION
+                elif is_legitimate_author and getattr(handler, "let_author", False):
+                    allowed_by = usage.PR_AUTHOR
+                elif per_repo_config_allows:
+                    allowed_by = yaml_grant.get("by", "yaml")
+                else:
+                    allowed_by = usage.DENIED
+                usage.recorder.record(
+                    command=command,
+                    repo=f"{org}/{repo}",
+                    source=source,
+                    allowed_by=allowed_by,
+                )
 
                 if (has_scope) or (
                     is_legitimate_author
@@ -671,6 +705,12 @@ class WebHookHandler(MainHandler):
                     )
             else:
                 print("unnknown command", command)
+                usage.recorder.record(
+                    command="<unknown>",
+                    repo=f"{org}/{repo}",
+                    source=source,
+                    allowed_by=usage.UNKNOWN_COMMAND,
+                )
 
 
 class MeeseeksBox:
@@ -693,6 +733,10 @@ class MeeseeksBox:
         add_event("status", {"state": "stopping"})
         IOLoop.instance().add_callback_from_signal(self.shutdown)
 
+    def report_usage(self, reason):
+        if self.config.usage_report_issue:
+            usage.report(usage.recorder, self.auth, self.config.usage_report_issue, reason)
+
     def shutdown(self):
         print("in shutdown")
         self.server.stop()
@@ -704,6 +748,10 @@ class MeeseeksBox:
         if dropped:
             print(red, f"dropping {dropped} queued command(s)", normal)
         command_executor.shutdown(wait=False, cancel_futures=True)
+
+        # Dynos restart at least daily: report what was counted since the last
+        # report before going, Heroku leaves 30 s after SIGTERM.
+        self.report_usage("shutdown")
 
         io_loop = IOLoop.instance()
 
@@ -737,6 +785,18 @@ class MeeseeksBox:
         callback_time_ms = 1000 * 60 * 60 * 24
         clear_cache_callback = tornado.ioloop.PeriodicCallback(clear_caches, callback_time_ms)
         clear_cache_callback.start()
+
+        # Report usage counts every 6 hours, off the event loop.
+        if self.config.usage_report_issue:
+            print("usage: reporting to", self.config.usage_report_issue)
+
+            def report_periodically() -> None:
+                pool.submit(self.report_usage, "periodic")
+
+            usage_callback = tornado.ioloop.PeriodicCallback(
+                report_periodically, 1000 * 60 * 60 * 6
+            )
+            usage_callback.start()
 
         loop = IOLoop.instance()
         loop.add_callback(self.auth._build_auth_id_mapping)

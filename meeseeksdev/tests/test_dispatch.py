@@ -15,6 +15,7 @@ import httpx
 import pytest
 import tornado.web
 
+from ..meeseeksbox import usage
 from ..meeseeksbox.core import Authenticator, Config, WebHookHandler, command_executor
 from ..meeseeksbox.scopes import admin, everyone, pr_author, write
 from ..meeseeksbox.utils import Session
@@ -247,6 +248,15 @@ async def test_other_bots_are_ignored(http_server_client, github, recorder):
     assert recorder.calls == []
 
 
+async def test_bot_comment_without_issue_is_ignored(http_server_client, github, recorder):
+    # e.g. a bot commenting on a commit (commit_comment): no issue, no PR.
+    payload = comment_payload("deployed", user="other[bot]")
+    del payload["issue"]
+    response = await deliver(http_server_client, payload, event="commit_comment")
+    assert response.code == 200
+    assert recorder.calls == []
+
+
 async def test_denylisted_user_is_blocked(http_server_client, github, recorder):
     response = await deliver(
         http_server_client, comment_payload("@meeseeksdev hello", user="spammer")
@@ -394,3 +404,65 @@ async def test_commands_run_one_at_a_time_in_order(http_server_client, app):
     settle()
     assert seen == ["0", "1", "2"]
     assert overlap == []
+
+
+# Usage counting: every dispatched command is recorded with how it was allowed.
+
+
+@pytest.fixture
+def counted():
+    """Start each usage test with empty counts."""
+    usage.recorder.take()
+
+
+def allowed_by(_counted=None):
+    """(command, source, allowed_by) -> count, recorded since the last call."""
+    return {(k[0], k[2], k[3]): n for k, n in usage.recorder.take()[2].items()}
+
+
+async def test_usage_permission_and_denied(http_server_client, github, counted):
+    github.permissions["alice"] = "write"
+    await deliver(http_server_client, comment_payload("@meeseeksdev push\n@meeseeksdev danger"))
+    assert allowed_by(counted) == {
+        ("push", "comment", "permission"): 1,
+        ("danger", "comment", "denied"): 1,
+    }
+
+
+async def test_usage_superuser(http_server_client, github, counted):
+    await deliver(http_server_client, comment_payload("@meeseeksdev danger", user="boss"))
+    assert allowed_by(counted) == {("danger", "comment", "superuser"): 1}
+
+
+async def test_usage_yaml_user_and_everyone(http_server_client, github, counted):
+    github.repo_config = {
+        "users": {"alice": {"can": ["danger"]}},
+        "special": {"everyone": {"can": ["push"]}},
+    }
+    await deliver(http_server_client, comment_payload("@meeseeksdev danger\n@meeseeksdev push"))
+    assert allowed_by(counted) == {
+        ("danger", "comment", "yaml-user"): 1,
+        ("push", "comment", "yaml-everyone"): 1,
+    }
+
+
+async def test_usage_pr_author(http_server_client, github, counted):
+    github.permissions["author"] = "read"
+    github.prs[PR_URL] = pr("author")
+    payload = comment_payload("@meeseeksdev authorpush", user="author", pull_request=True)
+    await deliver(http_server_client, payload)
+    assert allowed_by(counted) == {("authorpush", "comment", "pr-author"): 1}
+
+
+async def test_usage_unknown_command(http_server_client, github, counted):
+    await deliver(http_server_client, comment_payload("@meeseeksdev frobnicate"))
+    assert allowed_by(counted) == {("<unknown>", "comment", "unknown-command"): 1}
+
+
+async def test_usage_on_merge(http_server_client, github, counted):
+    github.permissions["maintainer"] = "write"
+    github.prs[PR_URL] = pr("contributor")
+    label_url, payload = merged_payload()
+    github.labels[label_url] = {"description": "on-merge: push to 1.x"}
+    await deliver(http_server_client, payload, event="pull_request")
+    assert allowed_by(counted) == {("push", "on-merge", "permission"): 1}
