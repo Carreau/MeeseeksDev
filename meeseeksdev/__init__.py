@@ -160,10 +160,10 @@ def main():
 
     app_v = os.environ.get("HEROKU_RELEASE_VERSION", None)
     if app_v:
-        import keen
+        from .meeseeksbox.events import add_event
 
         try:
-            keen.add_event("deploy", {"version": int(app_v[1:])})
+            add_event("deploy", {"version": int(app_v[1:])})
         except Exception as e:
             print(e)
     config.org_allowlist = org_allowlist + [o.lower() for o in org_allowlist]
