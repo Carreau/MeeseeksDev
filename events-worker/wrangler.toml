@@ -1,0 +1,13 @@
+name = "meeseeksdev-events"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "meeseeksdev-events"
+# Filled in by `wrangler d1 create meeseeksdev-events`, see README.md.
+database_id = "REPLACE_ME"
+
+# Secrets (wrangler secret put ...):
+#   WRITE_TOKEN  the bot's EVENTS_TOKEN
+#   READ_TOKEN   for GET queries

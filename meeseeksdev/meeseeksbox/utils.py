@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Sequence, cast
 import httpx
 import jwt
 
+from .events import add_event  # noqa: F401  (re-exported for commands)
 from .scopes import Permission
 
 green = "\033[0;32m"
@@ -37,17 +38,6 @@ Pay attention to not relink things like foo#23 as they already point to a
 specific repository.
 """
 RELINK_RE = re.compile(r"(?:(?<=[:,\s])|(?<=^))(#\d+)\\b")
-
-
-def add_event(*args):
-    """Attempt to add an event to keen, print the event otherwise"""
-    try:
-        import keen
-
-        keen.add_event(*args)
-    except Exception:
-        print("Failed to log keen event:")
-        print(f"   {args}")
 
 
 # httpx defaults differ from the `requests` ones this code was written

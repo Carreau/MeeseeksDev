@@ -227,11 +227,12 @@ If you want access open an issue for me to allowlist your org and users.
 Because of GitHub API limitation, MeeseeksBox can not yet make the distinction
 between read-only and read-write collaborators.
 
-## Addons
+## Analytics events
 
-```
-heroku addons:create keen
-```
+Backport timings, crashes and GitHub rate limits are sent to the URL in
+`EVENTS_URL` (with `EVENTS_TOKEN` as a bearer token). `events-worker/` is a
+Cloudflare Worker that stores them in D1; see its README to deploy it. Without
+`EVENTS_URL` the events are only printed to the logs.
 
 ## Changelog
 
