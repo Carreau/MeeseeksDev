@@ -193,3 +193,28 @@ def test_idle_tracking():
     core.submit_command("test", lambda: None).result(timeout=10)
     assert core.idle_for(0)
     assert not core.idle_for(3600)
+
+
+def test_shutdown_stops_the_janitor_timer(monkeypatch):
+    """The timer must not keep submitting steps to the stopped executor."""
+    monkeypatch.setattr(core, "command_executor", core.Pool(max_workers=1))
+    box = object.__new__(core.MeeseeksBox)
+    box.janitor_callback = None
+    box.config = type(
+        "Config",
+        (),
+        {
+            "fork_janitor_interval": 10,
+            "personal_account_token": "token",
+            "personal_account_name": "bot",
+        },
+    )()
+    box.server = type("Server", (), {"stop": lambda self: None})()
+    monkeypatch.setattr(box, "report_usage", lambda reason: None)
+
+    box.start_janitor()
+    assert box.janitor_callback is not None
+    assert box.janitor_callback.is_running()
+
+    box.shutdown()
+    assert not box.janitor_callback.is_running()

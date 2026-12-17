@@ -773,6 +773,7 @@ class MeeseeksBox:
         self.application = None
         self.config = config
         self.port = config.port
+        self.janitor_callback: tornado.ioloop.PeriodicCallback | None = None
         self.auth = Authenticator(
             self.config.integration_id,
             self.config.key,
@@ -794,6 +795,11 @@ class MeeseeksBox:
     def shutdown(self):
         print("in shutdown")
         self.server.stop()
+
+        # The janitor timer would otherwise keep firing on the stopped
+        # executor until the loop exits ("cannot schedule new futures").
+        if self.janitor_callback is not None:
+            self.janitor_callback.stop()
 
         # Drop commands that have not started; a running one is left to finish
         # if it can before the dyno is killed. GitHub does not redeliver
@@ -846,7 +852,8 @@ class MeeseeksBox:
             running.set()
             command_executor.submit(step)
 
-        tornado.ioloop.PeriodicCallback(tick, 1000 * interval).start()
+        self.janitor_callback = tornado.ioloop.PeriodicCallback(tick, 1000 * interval)
+        self.janitor_callback.start()
 
     def start(self):
         self.application = tornado.web.Application(
