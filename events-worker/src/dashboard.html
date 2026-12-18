@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<!--
+  MeeseeksBox usage dashboard. Served by the events Worker at "/", and can be
+  copied as-is to another site (meeseeksbox.github.io, scientific-python.org):
+  set data-api on <html> to the Worker's URL, e.g.
+  <html data-api="https://meeseeksdev-events.example.workers.dev">
+-->
+<html lang="en" data-api="">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meeseeks Box Usage</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+* {
+  box-sizing: border-box;
+  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+}
+body { margin: 0 auto; max-width: 1200px; padding: 1em; color: #222; }
+h1, h2, h3 { font-weight: normal; }
+p, h2, h3 { margin: auto; max-width: 1000px; line-height: 1.5; padding: 0.5em 0; }
+#avatar { float: left; width: 96px; padding: 0 10px 10px 0; }
+header { overflow: hidden; }
+.chart { position: relative; margin: 1em 0; }
+.chart h3 { font-size: 1.05em; color: #555; max-width: none; }
+.row { display: flex; flex-wrap: wrap; gap: 2em; }
+.row > * { flex: 1 1 340px; }
+.metric { font-size: 4em; text-align: center; padding: 0.4em 0; color: #2b6cb0; }
+.metric small { display: block; font-size: 0.25em; color: #666; }
+table { border-collapse: collapse; width: 100%; font-size: 0.95em; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #eee; }
+td.n { text-align: right; font-variant-numeric: tabular-nums; }
+.scroll { max-height: 340px; overflow-y: auto; }
+.error { color: #a00; }
+code { background-color: #eee; padding: 2px; border: thin solid silver; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <header>
+    <a href="https://github.com/meeseeksbox">
+      <img id="avatar" alt="" src="https://avatars.githubusercontent.com/u/23667696?s=200&v=4">
+    </a>
+    <h1>Meeseeks Box Usage</h1>
+  </header>
+
+  <div class="chart">
+    <h3>Activity / repository / week on a 52 week period</h3>
+    <div style="height:340px"><canvas id="activity"></canvas></div>
+  </div>
+  <div class="chart">
+    <h3>Backport outcome / week</h3>
+    <div style="height:260px"><canvas id="outcomes"></canvas></div>
+  </div>
+  <div class="row">
+    <div class="chart">
+      <h3>Number of backports / organisation (last 5 years)</h3>
+      <div class="scroll"><table id="orgs"><thead><tr><th>Organisation</th><th>Backports</th></tr></thead><tbody></tbody></table></div>
+    </div>
+    <div class="chart">
+      <h3>All attempted backports (excluding test repositories)</h3>
+      <div class="metric" id="total">…</div>
+      <div style="height:200px"><canvas id="per-year"></canvas></div>
+    </div>
+  </div>
+
+  <h2>Use MrMeeseeks on Your Own repo</h2>
+  <p>Head <a href="https://github.com/apps/lumberbot-app/">here</a> and install and activate the bot on the repository you'd like.</p>
+
+  <p>Now any committer on said repository can say <code>@meeseeksdev backport to
+      [BRANCHNAME]</code> on a merged PR, and Mr Meeseeks will attempt to
+  backport it, and issue a Pull Request if it was able to do so. You can also
+  set a <b>Label</b> or a <b>Milestone</b> whose description contains <code>
+      on-merge: backport to [BRANCHNAME]</code>, and MrMeeseeks will
+  automatically create the Backport once the PR is merged.</p>
+
+  <h2>Help</h2>
+
+  <p>You can help by contributing code to Mr Meeseeks, or helping
+  by manually fixing conflicts, when MrMeeseeks cannot automatically apply the
+  backport. You can find all issues that still need manual backporting by
+  looking at the "Still Needs Manual Backport" tag on GitHub: <a
+      href="https://github.com/search?q=label%3A%22Still+Needs+Manual+Backport%22+is%3Aopen&state=closed&type=Issues">click
+      here</a> to see these.</p>
+
+  <h2>More?</h2>
+
+  <p>MrMeeseeks is not limited to backport; it can add labels, remove labels, merge, open and close issues ...etc, and support per-repository and per user configuration. Thus if you like to give limited permission to a subset of your users, you can. See <a href="https://github.com/scientific-python/MeeseeksDev#what-can-a-meeseeksbox-do-">the README</a> for more information.</p>
+
+  <h2>Thanks</h2>
+
+  <p>Thanks to <a href="https://www.heroku.com/">Heroku</a> for hosting, to
+  <a href="https://keen.io/">Keen</a> for years of metrics, and to Cloudflare
+  Workers for the ones shown above now. Mr Meeseeks is also friends with
+  <a href="https://github.com/miss-islington">Miss Islington</a>.</p>
+
+<script>
+(function () {
+  const API = (document.documentElement.dataset.api || "").replace(/\/$/, "");
+  const TOP_REPOS = 15;
+  // 16 distinguishable colours (Tableau 20, light shades last); "other" is grey.
+  const PALETTE = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948",
+    "#b07aa1", "#ff9da7", "#9c755f", "#a0cbe8", "#ffbe7d", "#8cd17d", "#b6992d",
+    "#f1ce63", "#86bcb6", "#d37295"];
+
+  async function get(name) {
+    const r = await fetch(`${API}/stats/${name}`);
+    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+    return r.json();
+  }
+
+  function fail(id, err) {
+    const el = document.getElementById(id);
+    const p = document.createElement("p");
+    p.className = "error";
+    p.textContent = `Could not load: ${err.message}`;
+    el.replaceWith(p);
+  }
+
+  // rows: [{week, <key>, n}] -> stacked bar datasets, keeping the `top` keys
+  // with most events and folding the rest into "other".
+  function stacked(rows, key, top) {
+    const weeks = [...new Set(rows.map((r) => r.week))].sort();
+    const totals = {};
+    for (const r of rows) totals[r[key]] = (totals[r[key]] || 0) + r.n;
+    const keys = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
+    const kept = new Set(top ? keys.slice(0, top) : keys);
+    const series = {};
+    for (const r of rows) {
+      const k = kept.has(r[key]) ? r[key] : "other";
+      series[k] = series[k] || Object.fromEntries(weeks.map((w) => [w, 0]));
+      series[k][r.week] += r.n;
+    }
+    const order = [...keys.filter((k) => kept.has(k)), ...(series.other ? ["other"] : [])];
+    return {
+      labels: weeks,
+      datasets: order.map((k, i) => ({
+        label: String(k),
+        data: weeks.map((w) => series[k][w]),
+        backgroundColor: k === "other" ? "#bab0ac" : PALETTE[i % PALETTE.length],
+      })),
+    };
+  }
+
+  const stackedOptions = {
+    maintainAspectRatio: false,
+    animation: false,
+    interaction: { mode: "index", intersect: false },
+    plugins: { legend: { position: "right", labels: { boxWidth: 12 } } },
+    scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true } },
+  };
+
+  get("activity")
+    .then((rows) => new Chart(document.getElementById("activity"), {
+      type: "bar", data: stacked(rows, "repo", TOP_REPOS), options: stackedOptions,
+    }))
+    .catch((e) => fail("activity", e));
+
+  get("backport-outcomes")
+    .then((rows) => new Chart(document.getElementById("outcomes"), {
+      type: "bar", data: stacked(rows, "reason", 0), options: stackedOptions,
+    }))
+    .catch((e) => fail("outcomes", e));
+
+  get("backports-by-org")
+    .then((rows) => {
+      const body = document.querySelector("#orgs tbody");
+      for (const r of rows) {
+        const tr = body.insertRow();
+        tr.insertCell().textContent = r.org;
+        const td = tr.insertCell();
+        td.className = "n";
+        td.textContent = r.n.toLocaleString();
+      }
+    })
+    .catch((e) => fail("orgs", e));
+
+  get("backports-total")
+    .then((rows) => {
+      const total = rows.reduce((n, r) => n + r.n, 0);
+      const since = rows.length ? rows[0].year : "";
+      document.getElementById("total").innerHTML =
+        `${total.toLocaleString()}<small>since ${since}</small>`;
+      new Chart(document.getElementById("per-year"), {
+        type: "bar",
+        data: { labels: rows.map((r) => r.year), datasets: [{ label: "backports / year", data: rows.map((r) => r.n) }] },
+        options: { maintainAspectRatio: false, animation: false, plugins: { legend: { display: false } } },
+      });
+    })
+    .catch((e) => fail("total", e));
+})();
+</script>
+</body>
+</html>
